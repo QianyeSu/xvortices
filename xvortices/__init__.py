@@ -8,7 +8,7 @@ from .core import load_cylind, project_to_cylind, storm_relative
 try:
     __version__ = version("xvortices")
 except PackageNotFoundError:
-    __version__ = "0.2.0"
+    __version__ = "0.2.1"
 
 __author__ = "Qianye Su"
 __email__ = "suqianye2000@gmail.com"

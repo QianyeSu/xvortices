@@ -190,12 +190,12 @@ jobs:
           test "$SIZE" -le 2621440
           python -B -m pip install --no-deps --force-reinstall --no-cache-dir "$WHL"
           if [ "${{ runner.os }}" = "Linux" ]; then
-            SO=$(python -B -c 'import xvortices._core as m; print(m.__file__)')
+            SO=$(cd "$RUNNER_TEMP" && python -B -c 'import xvortices._core as m; print(m.__file__)')
             if ldd "$SO" | grep -E "libgfortran|libgomp|libquadmath"; then
               exit 1
             fi
           elif [ "${{ runner.os }}" = "macOS" ]; then
-            SO=$(python -B -c 'import xvortices._core as m; print(m.__file__)')
+            SO=$(cd "$RUNNER_TEMP" && python -B -c 'import xvortices._core as m; print(m.__file__)')
             if otool -L "$SO" | grep -E "libgfortran|libgomp|libquadmath"; then
               exit 1
             fi
@@ -203,7 +203,11 @@ jobs:
 
       - name: Run pytest suite
         shell: bash
-        run: python -B -m pytest -p no:cacheprovider -v tests/
+        run: |
+          set -euo pipefail
+          TESTS_DIR=$(python -c 'import os; print(os.path.abspath("tests"))')
+          cd "$RUNNER_TEMP"
+          python -B -m pytest -p no:cacheprovider -v "$TESTS_DIR"
 
   hygiene-check:
     runs-on: ubuntu-24.04
