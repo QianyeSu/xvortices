@@ -105,11 +105,14 @@ def _prepare_spatial_array(
 
     mem_perm = tuple(sorted(range(n_other), key=lambda i: abs(arr.strides[i]), reverse=True))
     mem_view = arr if mem_perm == identity_perm else arr.transpose(*mem_perm, n_other, n_other + 1)
-    flat_view = mem_view.view()
     try:
-        flat_view.shape = (nouter, nlat, nlon)
+        flat_view = np.reshape(mem_view, (nouter, nlat, nlon), copy=False)
         return flat_view, mem_perm
-    except AttributeError:
+    except TypeError:
+        # NumPy < 2.0 does not accept the `copy` keyword on np.reshape
+        flat_view = mem_view.reshape((nouter, nlat, nlon))
+        return flat_view, mem_perm
+    except ValueError:
         arr = np.ascontiguousarray(arr)
         return arr.reshape((nouter, nlat, nlon)), identity_perm
 
