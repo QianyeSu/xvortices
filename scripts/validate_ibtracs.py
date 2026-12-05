@@ -1,5 +1,6 @@
-from pathlib import Path
+import os
 import sys
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -18,7 +19,7 @@ def _decode(value: Any) -> str:
 
 def main() -> None:
     root = Path(__file__).resolve().parents[1]
-    ibtracs_path = Path(r"L:\TC_Energy\IBTrACS.ALL.v04r01.nc")
+    ibtracs_path = Path(os.environ.get("IBTRACS_PATH", "IBTrACS.ALL.v04r01.nc"))
     grid_path = root / "Data" / "Haima2004.nc"
 
     tracks = xr.open_dataset(ibtracs_path)
@@ -39,7 +40,7 @@ def main() -> None:
     olon = track_lon.interp(time=ds.time)
     olat = track_lat.interp(time=ds.time)
 
-    fields, lons, lats, etas = load_cylind(
+    fields, _lons, _lats, etas = load_cylind(
         ds, olon=olon, olat=olat, azimNum=72, radiNum=31, radMax=6
     )
     u, v, h = fields

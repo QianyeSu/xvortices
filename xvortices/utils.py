@@ -1,34 +1,27 @@
-# -*- coding: utf-8 -*-
-from __future__ import annotations
-
-'''
+"""
 Created on 2026.06.16
 
 @author: Qianye Su
 Copyright (c) 2026 Qianye Su. Released under the MIT License.
-'''
-from typing import Any, Optional, Tuple
+"""
+
+from __future__ import annotations
+
+import itertools
+from typing import Any, Optional
 
 import cartopy.crs as ccrs
-import cartopy.feature
-import itertools
-import matplotlib.cm as cm
-import matplotlib.colors as colors
 import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
 from cartopy.feature import NaturalEarthFeature
 from cartopy.mpl.patch import geos_to_path
-from matplotlib.collections import PolyCollection, LineCollection
+from matplotlib import cm, colors
+from matplotlib.collections import LineCollection, PolyCollection
 
-
-_R_earth = 6371200.0
-_deg2m = np.pi / 180.0
-
-
-'''
+"""
 Here defines some util functions for this package
-'''
+"""
 
 
 def plot3D(
@@ -42,9 +35,9 @@ def plot3D(
     lonR: float = 8,
     latR: float = 5,
     fontsize: int = 18,
-    reso: str = '50m',
-    figsize: Tuple[float, float] = (13, 8),
-    cmap: str = 'jet',
+    reso: str = "50m",
+    figsize: tuple[float, float] = (13, 8),
+    cmap: str = "jet",
     vmin: Optional[float] = None,
     vmax: Optional[float] = None,
     alpha: float = 0.7,
@@ -90,12 +83,12 @@ def plot3D(
 
     azishift = len(da[dims[-1]]) // 4  # rotate a quarter from north to east
 
-    var = da  .roll({dims[-1]: azishift}).pad({dims[-1]: (0, 1)}, 'wrap')
-    lon = lons.roll({dims[-1]: azishift}).pad({dims[-1]: (0, 1)}, 'wrap')
-    lat = lats.roll({dims[-1]: azishift}).pad({dims[-1]: (0, 1)}, 'wrap')
+    var = da.roll({dims[-1]: azishift}).pad({dims[-1]: (0, 1)}, "wrap")
+    lon = lons.roll({dims[-1]: azishift}).pad({dims[-1]: (0, 1)}, "wrap")
+    lat = lats.roll({dims[-1]: azishift}).pad({dims[-1]: (0, 1)}, "wrap")
 
     if len(dims) != 3:
-        raise Exception('only 3D spatial data can be plotted')
+        raise ValueError("only 3D spatial data can be plotted")
 
     # prepare some coordinates, and attach rgb values to each
     z, y, x = xr.broadcast(var[dims[0]], lat, lon)
@@ -110,53 +103,73 @@ def plot3D(
     if reverseZ:
         zrange = zrange[::-1]
 
-    if title == None:
-        title = '3D structure' + \
-            ('' if var.name == None else ' of ' + var.name)
+    if title is None:
+        title = "3D structure" + ("" if var.name is None else " of " + str(var.name))
 
     # combine the color components
-    vmin = var.min().values if vmin == None else vmin
-    vmax = var.max().values if vmax == None else vmax
+    vmin = var.min().values if vmin is None else vmin
+    vmax = var.max().values if vmax is None else vmax
 
     norm = colors.Normalize(vmin=vmin, vmax=vmax, clip=False)
     mapper = cm.ScalarMappable(norm=norm, cmap=cmap)
-    fcolor = mapper.to_rgba(var.values.ravel()).reshape(var.shape+(4,))
+    fcolor = mapper.to_rgba(var.values.ravel()).reshape(var.shape + (4,))
     fcolor = fcolor[:-1, :-1, :-1, :]
     fcolor[..., 3] = alpha  # change transparency
 
     ################# plot 3D cylind #################
     fig = plt.figure(figsize=figsize)
-    # fig.subplots_adjust(left=0, right=0.5, bottom=0.3, top=1)
-    ax3d = fig.add_axes([0, 0, 1, 1], projection='3d',
-                        xlim=xrange, ylim=yrange, zlim=zrange)
-    ax3d.set_box_aspect((2.0*lonR/latR*0.86, 2, 1))
+    ax3d = fig.add_axes([0, 0, 1, 1], projection="3d", xlim=xrange, ylim=yrange, zlim=zrange)
+    ax3d.set_box_aspect((2.0 * lonR / latR * 0.86, 2, 1))
 
     cond = np.ones_like(x[:-1, :-1, :-1])
-    cond[..., azishift*3:] = 0
-    ax3d.voxels(x, y, z, filled=cond, facecolors=fcolor, edgecolors=fcolor,
-                linewidth=0, zorder=200)
+    cond[..., azishift * 3 :] = 0
+    ax3d.voxels(
+        x,
+        y,
+        z,
+        filled=cond,
+        facecolors=fcolor,
+        edgecolors=fcolor,
+        linewidth=0,
+        zorder=200,
+    )
     ax3d.set_title(title, fontsize=fontsize)
     ax3d.view_init(elevangle, azimngle)
-    ax3d.set_xlabel('longitude', fontsize=fontsize-2)
-    ax3d.set_ylabel('latitude', fontsize=fontsize-2)
-    ax3d.set_zlabel(var[dims[0]].name, fontsize=fontsize-2)
+    ax3d.set_xlabel("longitude", fontsize=fontsize - 2)
+    ax3d.set_ylabel("latitude", fontsize=fontsize - 2)
+    ax3d.set_zlabel(var[dims[0]].name, fontsize=fontsize - 2)
 
     ############## get the extent as a shapely geometry and clip ##############
-    ax2d = plt.figure().add_axes([0, 0, 1, 1], projection=ccrs.PlateCarree(),
-                                 xlim=xrange, ylim=yrange)
+    ax2d = plt.figure().add_axes(
+        [0, 0, 1, 1],
+        projection=ccrs.PlateCarree(),
+        xlim=xrange,
+        ylim=yrange,
+    )
     ax2d.contourf(x[0], y[0], z[0], alpha=0, transform=ccrs.PlateCarree())
     clip_geom = ax2d._get_extent_geom().buffer(0)
     plt.close(ax2d.figure)
 
-    LAND = NaturalEarthFeature('physical', 'land', reso, edgecolor='face',
-                               facecolor=np.array((240, 240, 220)) / 256., zorder=-1)
+    land = NaturalEarthFeature(
+        "physical",
+        "land",
+        reso,
+        edgecolor="face",
+        facecolor=np.array((240, 240, 220)) / 256.0,
+        zorder=-1,
+    )
 
-    OCEAN = NaturalEarthFeature('physical', 'ocean', reso, edgecolor='face',
-                                facecolor=np.array((152, 183, 226)) / 256., zorder=-1)
+    ocean = NaturalEarthFeature(
+        "physical",
+        "ocean",
+        reso,
+        edgecolor="face",
+        facecolor=np.array((152, 183, 226)) / 256.0,
+        zorder=-1,
+    )
 
-    add_feature3d(ax3d, OCEAN, clip_geom, zs=zrange[0])
-    add_feature3d(ax3d, LAND, clip_geom, zs=zrange[0])
-    # add_feature3d(ax3d, cartopy.feature.COASTLINE, zs=zrange[0])
+    add_feature3d(ax3d, ocean, clip_geom, zs=zrange[0])
+    add_feature3d(ax3d, land, clip_geom, zs=zrange[0])
 
     plt.show()
 
@@ -188,7 +201,9 @@ def add_feature3d(
     zs: float
         Which z level to add the feature
     """
-    def concat(iterable): return list(itertools.chain.from_iterable(iterable))
+
+    def concat(iterable):
+        return list(itertools.chain.from_iterable(iterable))
 
     target_projection = ccrs.PlateCarree()
     geoms = list(feature.geometries())
@@ -196,28 +211,26 @@ def add_feature3d(
     if target_projection != feature.crs:
         # Transform the geometries from the feature's CRS into the
         # desired projection.
-        geoms = [target_projection.project_geometry(geom, feature.crs)
-                 for geom in geoms]
+        geoms = [target_projection.project_geometry(geom, feature.crs) for geom in geoms]
 
     if clip_geom:
         # Clip the geometries based on the extent of the map
         # (because mpl3d can't do it for us)
-        geoms = [geom.intersection(clip_geom)
-                 for geom in geoms if geom.is_valid]
+        geoms = [geom.intersection(clip_geom) for geom in geoms if geom.is_valid]
 
     # Convert the geometries to paths so we can use them in matplotlib.
     paths = concat(geos_to_path(geom) for geom in geoms if geom.is_valid)
 
     # Bug: mpl3d can't handle edgecolor='face'
     kwargs = feature.kwargs
-    if kwargs.get('edgecolor') == 'face':
-        kwargs['edgecolor'] = kwargs['facecolor']
+    if kwargs.get("edgecolor") == "face":
+        kwargs["edgecolor"] = kwargs["facecolor"]
 
     polys = concat(path.to_polygons(closed_only=False) for path in paths)
 
-    fcolor = kwargs.get('facecolor', 'none')
+    fcolor = kwargs.get("facecolor", "none")
 
-    if isinstance(fcolor, str) and fcolor == 'none':
+    if isinstance(fcolor, str) and fcolor == "none":
         lc = LineCollection(polys, **kwargs)
     else:
         lc = PolyCollection(polys, closed=False, **kwargs)

@@ -1,12 +1,25 @@
-name: Build wheels
+name: Build and publish wheels
 
 on:
   push:
-    branches: [main, dev]
     tags: ["v*"]
   pull_request:
     branches: [main]
+    paths:
+      - "rust/**"
+      - "xvortices/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "pyproject.toml"
+      - ".github/workflows/build-wheels.yml"
   workflow_dispatch:
+    inputs:
+      full_matrix:
+        description: "Build full cp39-cp315 matrix (otherwise cp312 smoke test)"
+        type: boolean
+        default: false
+  release:
+    types: [published]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
@@ -15,113 +28,414 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  FULL_MATRIX: ${{ github.event_name == 'push' || github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.full_matrix == true) }}
+
 jobs:
-  build_wheels:
-    name: Build wheel ${{ matrix.python }}-${{ matrix.buildplat[1] }}
-    runs-on: ${{ matrix.buildplat[0] }}
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          TAG=""
+          if [[ "$EVENT_NAME" = "release" ]]; then
+            TAG="$RELEASE_TAG"
+          elif [[ "$EVENT_NAME" = "push" && "$REF" = refs/tags/v* ]]; then
+            TAG="$REF_NAME"
+          fi
+          if [ -n "$TAG" ]; then
+            if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "Invalid release tag: $TAG (expected vX.Y.Z)" >&2
+              exit 1
+            fi
+          fi
+          VERSION=$(python3 -B - "$TAG" <<'PY'
+          import pathlib, sys, tomllib
+          tag = sys.argv[1]
+          cargo = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
+          cargo_ver = (
+              cargo.get("workspace", {}).get("package", {}).get("version")
+              or cargo.get("package", {}).get("version")
+          )
+          assert cargo_ver, "Missing package version in Cargo.toml"
+          if tag:
+              expected = tag[1:]
+              assert cargo_ver == expected, f"Cargo.toml version {cargo_ver!r} != tag version {expected!r}"
+          print(cargo_ver)
+          PY
+          )
+          echo "PREFLIGHT_OK tag=$TAG version=$VERSION"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  build_linux:
+    needs: [preflight]
+    name: Build Linux wheels (manylinux2014 x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build wheels in manylinux2014 container
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE="quay.io/pypa/manylinux2014_x86_64:latest"
+          docker pull "$IMAGE"
+          docker run --rm \
+            -e FULL_MATRIX="${{ env.FULL_MATRIX }}" \
+            -e CARGO_TARGET_DIR="/tmp/cargo-target" \
+            -v "$PWD:/io" -w /io "$IMAGE" \
+            bash -euxo pipefail -c '
+              curl --tlsv1.2 -sSf --retry 5 --retry-delay 2 https://sh.rustup.rs | sh -s -- -y --profile minimal
+              export PATH="$HOME/.cargo/bin:$PATH"
+              /opt/python/cp312-cp312/bin/pip install --no-cache-dir --only-binary=:all: "maturin>=1.0,<2.0"
+              if [ "$FULL_MATRIX" = "true" ]; then
+                TAGS="cp39-cp39 cp310-cp310 cp311-cp311 cp312-cp312 cp313-cp313 cp314-cp314 cp315-cp315"
+              else
+                TAGS="cp312-cp312"
+              fi
+              INTERPS=()
+              for tag in $TAGS; do
+                if [ -x "/opt/python/${tag}/bin/python" ]; then
+                  INTERPS+=("/opt/python/${tag}/bin/python")
+                else
+                  echo "Missing expected Python interpreter: /opt/python/${tag}/bin/python" >&2
+                  exit 1
+                fi
+              done
+              /opt/python/cp312-cp312/bin/maturin build --profile dist --out dist --compatibility manylinux2014 -i "${INTERPS[@]}"
+              chmod -R a+rX dist
+            '
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Smoke test Linux wheel
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip numpy xarray
+          python -B - <<'PY'
+          import fnmatch, os, pathlib, re, zipfile
+          whls = sorted(pathlib.Path("dist").glob("*.whl"))
+          assert whls, "No wheels found in dist/"
+          expected_tags = (
+              {"cp39", "cp310", "cp311", "cp312", "cp313", "cp314", "cp315"}
+              if os.environ.get("FULL_MATRIX") == "true"
+              else {"cp312"}
+          )
+          allow = re.compile(
+              r"^(xvortices/[^/]+\.(py|pyi)|xvortices/py\.typed|xvortices/_core[^/]*|xvortices-[^/]+\.dist-info/.+)$"
+          )
+          built_tags = set()
+          for whl in whls:
+              assert fnmatch.fnmatch(whl.name, "*manylinux2014_x86_64*.whl"), f"Unexpected wheel tag: {whl.name}"
+              assert whl.stat().st_size <= 2621440, f"Wheel exceeds 2.5 MiB: {whl.name} ({whl.stat().st_size} bytes)"
+              built_tags.add(whl.name.split("-")[2])
+              with zipfile.ZipFile(whl) as zf:
+                  for name in zf.namelist():
+                      if name.endswith("/"):
+                          continue
+                      assert allow.match(name), f"Disallowed wheel entry in {whl.name}: {name}"
+                      assert not name.endswith((".rs", ".pyc", ".f90", ".c", ".o", ".mod")) and "__pycache__" not in name
+          assert built_tags == expected_tags and len(whls) == len(expected_tags), (
+              f"Linux wheel matrix parity mismatch: expected {sorted(expected_tags)}, got {sorted(built_tags)} ({len(whls)} files)"
+          )
+          print(f"Linux wheel allowlist & parity verified ({len(whls)} wheels)")
+          PY
+          WHL=$(find dist -name '*-cp312-*manylinux2014_x86_64*.whl' | head -n 1)
+          pip install --no-deps "$WHL"
+          SO=$(python -B -c 'import xvortices._core as m; print(m.__file__)')
+          if ldd "$SO" | grep -E "libgfortran|libgomp|libquadmath"; then
+            exit 1
+          fi
+          python -B - <<'PY'
+          import numpy as np, xarray as xr, xvortices
+          lat = np.linspace(10.0, 30.0, 41)
+          lon = np.linspace(100.0, 140.0, 81)
+          da = xr.DataArray(np.add.outer(lat, lon), dims=("lat", "lon"), coords={"lat": lat, "lon": lon})
+          out, lons, lats, etas = xvortices.load_cylind(da, olon=120.0, olat=20.0, azimNum=16, radiNum=5, radMax=3.0)
+          np.testing.assert_allclose(out.values, lons.values + lats.values, atol=1e-10)
+          ut, vr = xvortices.project_to_cylind(out, out, etas)
+          u_rel, v_rel = xvortices.storm_relative(xr.DataArray(0.0), xr.DataArray(0.0), ut, vr)
+          np.testing.assert_allclose(u_rel.values, ut.values)
+          np.testing.assert_allclose(v_rel.values, vr.values)
+          print("xvortices smoke OK", xvortices.__version__)
+          PY
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-linux-x86_64
+          path: dist/*.whl
+          if-no-files-found: error
+
+  build_macos:
+    needs: [preflight]
+    name: Build macOS wheels (${{ matrix.target }})
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        buildplat:
-          - [ubuntu-latest, manylinux_x86_64]
-          - [ubuntu-latest, manylinux2014_x86_64]
-          - [macos-15-intel, macosx_x86_64]
-          - [macos-14, macosx_arm64]
-          - [windows-2022, win_amd64]
-        python: ["cp39", "cp310", "cp311", "cp312", "cp313", "cp314"]
-
+        include:
+          - runs-on: macos-15
+            target: aarch64-apple-darwin
+          - runs-on: macos-15-intel
+            target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v7
-
-      - name: Setup macOS GCC
-        if: startsWith(matrix.buildplat[0], 'macos')
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: astral-sh/setup-uv@v7
+      - name: Build macOS wheels
         shell: bash
         run: |
-          set -euxo pipefail
-          export HOMEBREW_NO_AUTO_UPDATE=1
-          brew list gcc >/dev/null 2>&1 || brew install gcc
-          GCC_BIN_DIR="$(brew --prefix gcc)/bin"
-          echo "${GCC_BIN_DIR}" >> "$GITHUB_PATH"
-          echo "MACOS_CC=$(compgen -G "${GCC_BIN_DIR}/gcc-[0-9]*" | sort -V | tail -1)" >> "$GITHUB_ENV"
-          echo "MACOS_CXX=$(compgen -G "${GCC_BIN_DIR}/g++-[0-9]*" | sort -V | tail -1)" >> "$GITHUB_ENV"
-          echo "MACOS_FC=$(compgen -G "${GCC_BIN_DIR}/gfortran-[0-9]*" | sort -V | tail -1)" >> "$GITHUB_ENV"
-          if [[ "${{ matrix.buildplat[1] }}" == "macosx_x86_64" ]]; then
-            echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
+          set -euo pipefail
+          if [ "$FULL_MATRIX" = "true" ]; then
+            VERS="3.9 3.10 3.11 3.12 3.13 3.14 3.15"
           else
-            echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
+            VERS="3.12"
           fi
-
-      - name: Setup Windows MSYS2
-        if: matrix.buildplat[1] == 'win_amd64'
-        uses: msys2/setup-msys2@v2
-        with:
-          update: true
-          install: >-
-            mingw-w64-x86_64-gcc-fortran
-            mingw-w64-x86_64-pkgconf
-
-      - name: Setup Windows tool env
-        if: matrix.buildplat[1] == 'win_amd64'
-        shell: pwsh
-        run: |
-          $mingwBin = (Get-Command gcc.exe | Where-Object { $_.Source -like '*mingw64\bin\*' } | Select-Object -First 1).Source | Split-Path
-          $mingwBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          "MSYS2_CC=$((Join-Path $mingwBin 'gcc.exe') -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "MSYS2_CXX=$((Join-Path $mingwBin 'g++.exe') -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "MSYS2_FC=$((Join-Path $mingwBin 'gfortran.exe') -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "MSYS2_PKG_CONFIG=$((Join-Path $mingwBin 'pkg-config.exe') -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          pip install delvewheel
-
-      - name: Build wheels
-        uses: pypa/cibuildwheel@v4.1.0
+          INTERPS=()
+          for v in $VERS; do
+            uv python install --managed-python "$v"
+            INTERPS+=("$(uv python find --managed-python "$v")")
+          done
+          uv tool install "maturin>=1.0,<2.0"
+          maturin build --profile dist --out dist --target "${{ matrix.target }}" -i "${INTERPS[@]}"
+      - name: Smoke test macOS wheel
+        shell: bash
         env:
-          CIBW_BUILD: ${{ matrix.python }}-${{ matrix.buildplat[1] == 'manylinux2014_x86_64' && 'manylinux_x86_64' || matrix.buildplat[1] }}
-          CIBW_SKIP: "*-win32 *-musllinux*"
-          CIBW_MANYLINUX_X86_64_IMAGE: ${{ matrix.buildplat[1] == 'manylinux2014_x86_64' && 'manylinux2014' || 'manylinux_2_28' }}
-          CIBW_BEFORE_BUILD_LINUX: yum install -y gcc-gfortran || dnf install -y gcc-gfortran
-          CIBW_BEFORE_BUILD: python -m pip install meson ninja
-          CIBW_BEFORE_BUILD_WINDOWS: python -m pip install meson ninja
-          CIBW_ENVIRONMENT_LINUX: FC=gfortran CC=gcc
-          CIBW_ENVIRONMENT_WINDOWS: CC=${{ env.MSYS2_CC }} CXX=${{ env.MSYS2_CXX }} FC=${{ env.MSYS2_FC }} F77=${{ env.MSYS2_FC }} F90=${{ env.MSYS2_FC }} PKG_CONFIG=${{ env.MSYS2_PKG_CONFIG }}
-          CIBW_ENVIRONMENT_MACOS: FC=${{ env.MACOS_FC }} F77=${{ env.MACOS_FC }} F90=${{ env.MACOS_FC }} CC=${{ env.MACOS_CC }} CXX=${{ env.MACOS_CXX }} MACOSX_DEPLOYMENT_TARGET=${{ env.MACOSX_DEPLOYMENT_TARGET }}
-          CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: delvewheel repair -w {dest_dir} {wheel}
-          CIBW_TEST_COMMAND: python -c "import xvortices; print('xvortices import ok')"
-          CIBW_TEST_SKIP: ${{ matrix.buildplat[1] == 'manylinux2014_x86_64' && '*' || '' }}
-        with:
-          output-dir: wheelhouse
-
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          PY312=$(uv python find --managed-python 3.12)
+          WHL=$(find dist -name '*-cp312-*.whl' | head -n 1)
+          uv venv --python "$PY312" "$RUNNER_TEMP/smoke-venv"
+          uv pip install --python "$RUNNER_TEMP/smoke-venv/bin/python" numpy xarray
+          uv pip install --python "$RUNNER_TEMP/smoke-venv/bin/python" --no-deps "$WHL"
+          "$RUNNER_TEMP/smoke-venv/bin/python" -B - <<'PY'
+          import fnmatch, os, pathlib, re, zipfile
+          whls = sorted(pathlib.Path("dist").glob("*.whl"))
+          assert whls, "No wheels found in dist/"
+          expected_tags = (
+              {"cp39", "cp310", "cp311", "cp312", "cp313", "cp314", "cp315"}
+              if os.environ.get("FULL_MATRIX") == "true"
+              else {"cp312"}
+          )
+          target = os.environ["TARGET"]
+          plat_glob = "*macosx_*_arm64*.whl" if target.startswith("aarch64-") else "*macosx_*_x86_64*.whl"
+          allow = re.compile(
+              r"^(xvortices/[^/]+\.(py|pyi)|xvortices/py\.typed|xvortices/_core[^/]*|xvortices-[^/]+\.dist-info/.+)$"
+          )
+          built_tags = set()
+          for whl in whls:
+              assert fnmatch.fnmatch(whl.name, plat_glob), f"Unexpected wheel tag for {target}: {whl.name}"
+              assert whl.stat().st_size <= 2621440, f"Wheel exceeds 2.5 MiB: {whl.name} ({whl.stat().st_size} bytes)"
+              built_tags.add(whl.name.split("-")[2])
+              with zipfile.ZipFile(whl) as zf:
+                  for name in zf.namelist():
+                      if name.endswith("/"):
+                          continue
+                      assert allow.match(name), f"Disallowed wheel entry in {whl.name}: {name}"
+                      assert not name.endswith((".rs", ".pyc", ".f90", ".c", ".o", ".mod")) and "__pycache__" not in name
+          assert built_tags == expected_tags and len(whls) == len(expected_tags), (
+              f"macOS wheel matrix parity mismatch for {target}: expected {sorted(expected_tags)}, got {sorted(built_tags)} ({len(whls)} files)"
+          )
+          print(f"macOS wheel allowlist & parity verified ({len(whls)} wheels)")
+          PY
+          SO=$("$RUNNER_TEMP/smoke-venv/bin/python" -B -c 'import xvortices._core as m; print(m.__file__)')
+          if otool -L "$SO" | grep -E "libgfortran|libgomp|libquadmath"; then
+            exit 1
+          fi
+          "$RUNNER_TEMP/smoke-venv/bin/python" -B - <<'PY'
+          import numpy as np, xarray as xr, xvortices
+          lat = np.linspace(10.0, 30.0, 41)
+          lon = np.linspace(100.0, 140.0, 81)
+          da = xr.DataArray(np.add.outer(lat, lon), dims=("lat", "lon"), coords={"lat": lat, "lon": lon})
+          out, lons, lats, etas = xvortices.load_cylind(da, olon=120.0, olat=20.0, azimNum=16, radiNum=5, radMax=3.0)
+          np.testing.assert_allclose(out.values, lons.values + lats.values, atol=1e-10)
+          ut, vr = xvortices.project_to_cylind(out, out, etas)
+          u_rel, v_rel = xvortices.storm_relative(xr.DataArray(0.0), xr.DataArray(0.0), ut, vr)
+          np.testing.assert_allclose(u_rel.values, ut.values)
+          np.testing.assert_allclose(v_rel.values, vr.values)
+          print("xvortices smoke OK", xvortices.__version__)
+          PY
       - uses: actions/upload-artifact@v7
         with:
-          name: wheel-${{ matrix.python }}-${{ matrix.buildplat[1] }}
-          path: wheelhouse/*.whl
+          name: wheels-macos-${{ matrix.target }}
+          path: dist/*.whl
+          if-no-files-found: error
 
-  build_sdist:
-    runs-on: ubuntu-latest
+  build_windows:
+    needs: [preflight]
+    name: Build Windows wheels (win_amd64)
+    runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
         with:
-          python-version: "3.11"
-      - run: |
-          python -m pip install --upgrade pip build
-          python -m build --sdist
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@v7
+      - name: Build Windows wheels
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$FULL_MATRIX" = "true" ]; then
+            VERS="3.9 3.10 3.11 3.12 3.13 3.14 3.15"
+          else
+            VERS="3.12"
+          fi
+          INTERPS=()
+          for v in $VERS; do
+            uv python install --managed-python "$v"
+            INTERPS+=("$(uv python find --managed-python "$v")")
+          done
+          uv tool install "maturin>=1.0,<2.0"
+          maturin build --profile dist --out dist -i "${INTERPS[@]}"
+      - name: Smoke test Windows wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          PY312=$(uv python find --managed-python 3.12)
+          WHL=$(find dist -name '*-cp312-*.whl' | head -n 1)
+          uv venv --python "$PY312" "$RUNNER_TEMP/smoke-venv"
+          uv pip install --python "$RUNNER_TEMP/smoke-venv/Scripts/python.exe" numpy xarray
+          uv pip install --python "$RUNNER_TEMP/smoke-venv/Scripts/python.exe" --no-deps "$WHL"
+          "$RUNNER_TEMP/smoke-venv/Scripts/python.exe" -B - <<'PY'
+          import fnmatch, os, pathlib, re, zipfile
+          whls = sorted(pathlib.Path("dist").glob("*.whl"))
+          assert whls, "No wheels found in dist/"
+          expected_tags = (
+              {"cp39", "cp310", "cp311", "cp312", "cp313", "cp314", "cp315"}
+              if os.environ.get("FULL_MATRIX") == "true"
+              else {"cp312"}
+          )
+          allow = re.compile(
+              r"^(xvortices/[^/]+\.(py|pyi)|xvortices/py\.typed|xvortices/_core[^/]*|xvortices-[^/]+\.dist-info/.+)$"
+          )
+          built_tags = set()
+          for whl in whls:
+              assert fnmatch.fnmatch(whl.name, "*win_amd64.whl"), f"Unexpected wheel tag: {whl.name}"
+              assert whl.stat().st_size <= 2621440, f"Wheel exceeds 2.5 MiB: {whl.name} ({whl.stat().st_size} bytes)"
+              built_tags.add(whl.name.split("-")[2])
+              with zipfile.ZipFile(whl) as zf:
+                  for name in zf.namelist():
+                      if name.endswith("/"):
+                          continue
+                      assert allow.match(name), f"Disallowed wheel entry in {whl.name}: {name}"
+                      assert not name.endswith((".rs", ".pyc", ".f90", ".c", ".o", ".mod")) and "__pycache__" not in name
+          assert built_tags == expected_tags and len(whls) == len(expected_tags), (
+              f"Windows wheel matrix parity mismatch: expected {sorted(expected_tags)}, got {sorted(built_tags)} ({len(whls)} files)"
+          )
+          print(f"Windows wheel allowlist & parity verified ({len(whls)} wheels)")
+          PY
+          "$RUNNER_TEMP/smoke-venv/Scripts/python.exe" -B - <<'PY'
+          import numpy as np, xarray as xr, xvortices
+          lat = np.linspace(10.0, 30.0, 41)
+          lon = np.linspace(100.0, 140.0, 81)
+          da = xr.DataArray(np.add.outer(lat, lon), dims=("lat", "lon"), coords={"lat": lat, "lon": lon})
+          out, lons, lats, etas = xvortices.load_cylind(da, olon=120.0, olat=20.0, azimNum=16, radiNum=5, radMax=3.0)
+          np.testing.assert_allclose(out.values, lons.values + lats.values, atol=1e-10)
+          ut, vr = xvortices.project_to_cylind(out, out, etas)
+          u_rel, v_rel = xvortices.storm_relative(xr.DataArray(0.0), xr.DataArray(0.0), ut, vr)
+          np.testing.assert_allclose(u_rel.values, ut.values)
+          np.testing.assert_allclose(v_rel.values, vr.values)
+          print("xvortices smoke OK", xvortices.__version__)
+          PY
       - uses: actions/upload-artifact@v7
         with:
-          name: sdist
-          path: dist/*.tar.gz
+          name: wheels-windows-amd64
+          path: dist/*.whl
+          if-no-files-found: error
 
-  publish_pypi:
-    name: Publish to PyPI
-    needs: [build_wheels, build_sdist]
-    runs-on: ubuntu-latest
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+  publish:
+    name: Publish release & PyPI
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'release' && github.event.action == 'published')
+    needs: [preflight, build_linux, build_macos, build_windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/checkout@v7
         with:
-          path: dist
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
           merge-multiple: true
+
+      - name: Verify full 28-wheel cross-platform matrix parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          import fnmatch, pathlib
+          whls = sorted(pathlib.Path("artifacts").glob("*.whl"))
+          expected_tags = {"cp39", "cp310", "cp311", "cp312", "cp313", "cp314", "cp315"}
+          platforms = {
+              "linux_x86_64": "*manylinux2014_x86_64*.whl",
+              "macos_arm64": "*macosx_*_arm64*.whl",
+              "macos_x86_64": "*macosx_*_x86_64*.whl",
+              "win_amd64": "*win_amd64.whl",
+          }
+          for plat, pat in platforms.items():
+              matched = [w for w in whls if fnmatch.fnmatch(w.name, pat)]
+              tags = {w.name.split("-")[2] for w in matched}
+              assert tags == expected_tags and len(matched) == len(expected_tags), (
+                  f"Publish matrix mismatch for {plat}: expected {sorted(expected_tags)}, got {sorted(tags)} ({len(matched)} files)"
+              )
+          assert len(whls) == 28, f"Expected 28 wheels, found {len(whls)}"
+          print("Publish matrix parity verified (28 wheels across 4 platforms x cp39-cp315)")
+          PY
 
       - name: Publish distributions to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           password: ${{ secrets.PYPI_API_TOKEN }}
+          packages-dir: artifacts
+          skip-existing: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: (cd artifacts && sha256sum ./* > ../SHA256SUMS.txt)
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/* SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" artifacts/* SHA256SUMS.txt \
+              --title "xvortices ${TAG}" \
+              --generate-notes \
+              --verify-tag
+          fi

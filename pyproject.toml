@@ -1,22 +1,21 @@
 [build-system]
-requires = [
-    "setuptools>=61.0",
-    "wheel",
-    "numpy>=1.24.0",
-    "meson",
-    "ninja",
-]
-build-backend = "setuptools.build_meta"
+requires = ["maturin>=1.0,<2.0"]
+build-backend = "maturin"
 
 [project]
 name = "xvortices"
-dynamic = ["version", "dependencies"]
+dynamic = ["version"]
 description = "Viewing vortices in a translating cylindrical coordinate"
 readme = "README.md"
 authors = [{ name = "Qianye Su", email = "suqianye2000@gmail.com" }]
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.9"
+dependencies = [
+    "numpy>=1.24.0",
+    "xarray>=2023.1.0",
+    "dask",
+]
 keywords = ["vortex", "vortices", "xarray", "dask", "numpy", "typhoon"]
 classifiers = [
     "Intended Audience :: Science/Research",
@@ -28,22 +27,48 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Programming Language :: Rust",
     "Operating System :: MacOS",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
 ]
 
+[project.optional-dependencies]
+plot = ["matplotlib", "cartopy"]
+dev = ["pytest>=7.0"]
+
 [project.urls]
 Homepage = "https://github.com/QianyeSu/xvortices"
 Repository = "https://github.com/QianyeSu/xvortices"
 
-[tool.setuptools]
-packages = ["xvortices"]
-
-[tool.setuptools.dynamic]
-version = { attr = "xvortices.__version__" }
-dependencies = { file = ["requirements.txt"] }
+[tool.maturin]
+module-name = "xvortices._core"
+manifest-path = "rust/xvortices-py/Cargo.toml"
+python-source = "."
+python-packages = ["xvortices"]
+exclude = [
+    "docs/**",
+    "notebooks/**",
+    "pics/**",
+    "Data/**",
+    "scripts/**",
+    "tests/**",
+    "target/**",
+    "rust/target/**",
+    ".github/**",
+    "*.md",
+    "requirements.txt",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
+
+[tool.ruff]
+target-version = "py39"
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501"]

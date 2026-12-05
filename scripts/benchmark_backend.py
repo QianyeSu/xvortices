@@ -1,5 +1,5 @@
-import time
 import sys
+import time
 from pathlib import Path
 from typing import Union
 
@@ -9,7 +9,6 @@ import xarray as xr
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from xvortices import load_cylind
-
 
 CenterValue = Union[float, xr.DataArray]
 
@@ -79,7 +78,7 @@ def main() -> None:
 
     np.testing.assert_allclose(actual, expected, rtol=1e-10, atol=1e-10)
     print(f"old_xarray_seconds={old_time:.6f}")
-    print(f"fortran_backend_seconds={new_time:.6f}")
+    print(f"rust_backend_seconds={new_time:.6f}")
     print(f"speedup={old_time / new_time:.2f}x")
 
 

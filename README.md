@@ -21,7 +21,7 @@ With this tool, one can perform quasi-Lagrangian diagnoses of the structure, evo
 
 ## 2. How to install
 **Requirements**
-`xvortices` is developed under the environment with `numpy` (=version 1.15.4), `xarray` (=version 0.15.1), `matplotlib` (=version 3.4.3) and `cartopy` (=version 0.18.0).  Older versions of these packages are not well tested.
+`xvortices` relies on `numpy` and `xarray`, with a compiled Rust native extension (`xvortices._core`, built with `maturin`) for cylindrical coordinate generation, regular-grid bilinear interpolation, and vector projection. `matplotlib` and `cartopy` are optional dependencies only needed when calling `plot3D`.
 
 
 **Install from github**
