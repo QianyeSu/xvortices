@@ -8,7 +8,7 @@ Copyright (c) 2026 Qianye Su. Released under the MIT License.
 from __future__ import annotations
 
 import itertools
-from typing import Any, Optional
+from typing import Any
 
 import cartopy.crs as ccrs
 import matplotlib.pyplot as plt
@@ -30,7 +30,7 @@ def plot3D(
     da: xr.DataArray,
     azimngle: float = -60,
     elevangle: float = 30,
-    title: Optional[str] = None,
+    title: str | None = None,
     reverseZ: bool = False,
     lonR: float = 8,
     latR: float = 5,
@@ -38,8 +38,8 @@ def plot3D(
     reso: str = "50m",
     figsize: tuple[float, float] = (13, 8),
     cmap: str = "jet",
-    vmin: Optional[float] = None,
-    vmax: Optional[float] = None,
+    vmin: float | None = None,
+    vmax: float | None = None,
     alpha: float = 0.7,
 ) -> None:
     """Plot 3D structure of a variable
@@ -185,8 +185,8 @@ https://stackoverflow.com/questions/23785408/3d-cartopy-similar-to-matplotlib-ba
 def add_feature3d(
     ax3d: Any,
     feature: Any,
-    clip_geom: Optional[Any] = None,
-    zs: Optional[float] = None,
+    clip_geom: Any | None = None,
+    zs: float | None = None,
 ) -> None:
     """Add cartopy feature to a given 3D axes
 

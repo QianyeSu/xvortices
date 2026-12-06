@@ -547,10 +547,10 @@ def test_lazy_cartopy_matplotlib_import():
     subprocess.run([sys.executable, "-B", "-c", code], check=True)
 
 
-def test_python39_compatible_type_hints():
+def test_pep604_type_hints():
     for fn in (load_cylind, project_to_cylind, storm_relative):
         hints = typing.get_type_hints(fn)
         assert hints
         for ann in getattr(fn, "__annotations__", {}).values():
             if isinstance(ann, str):
-                assert " | " not in ann
+                assert "Optional[" not in ann and "Union[" not in ann

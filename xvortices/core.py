@@ -2,16 +2,16 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
-from typing import Optional, Union, overload
+from typing import overload
 
 import numpy as np
 import xarray as xr
 
 from . import _core
 
-CenterValue = Union[float, int, Sequence[float], np.ndarray, xr.DataArray]
-FieldInput = Union[xr.DataArray, xr.Dataset, Sequence[xr.DataArray]]
-FieldOutput = Union[xr.DataArray, list[xr.DataArray]]
+CenterValue = float | int | Sequence[float] | np.ndarray | xr.DataArray
+FieldInput = xr.DataArray | xr.Dataset | Sequence[xr.DataArray]
+FieldOutput = xr.DataArray | list[xr.DataArray]
 
 
 def _as_center_dataarray(value: CenterValue, name: str) -> xr.DataArray:
@@ -29,7 +29,7 @@ def _drop_interp_coords(obj: xr.DataArray, lonname: str, latname: str) -> xr.Dat
     return obj.drop_vars([latname, lonname], errors="ignore")
 
 
-def _regular_spacing(coord: xr.DataArray) -> Optional[tuple[float, float]]:
+def _regular_spacing(coord: xr.DataArray) -> tuple[float, float] | None:
     values = np.asarray(coord.values, dtype=np.float64)
     if values.ndim != 1 or values.size < 2:
         return None
@@ -123,7 +123,7 @@ def _regular_interp_spec(
     lats: xr.DataArray,
     lonname: str,
     latname: str,
-) -> Optional[tuple[tuple[float, float], tuple[float, float], tuple[str, ...]]]:
+) -> tuple[tuple[float, float], tuple[float, float], tuple[str, ...]] | None:
     if lonname not in da.coords or latname not in da.coords:
         return None
     if da.coords[lonname].dims != (lonname,) or da.coords[latname].dims != (latname,):
@@ -153,7 +153,7 @@ def _wrap_cylind_result(
     lons: xr.DataArray,
     other_dims: tuple[str, ...],
     other_shape: tuple[int, ...],
-    mem_perm: Optional[tuple[int, ...]] = None,
+    mem_perm: tuple[int, ...] | None = None,
 ) -> xr.DataArray:
     out_dims = other_dims + ("radi", "azim")
     nradi = lons.sizes["radi"]
@@ -195,7 +195,7 @@ def _interp_dataarrays(
     if not items:
         return []
 
-    results: list[Optional[xr.DataArray]] = [None] * len(items)
+    results: list[xr.DataArray | None] = [None] * len(items)
     groups: dict[
         tuple[
             tuple[float, float],
@@ -374,7 +374,7 @@ def load_cylind(
 
 @overload
 def load_cylind(
-    ds: Union[xr.Dataset, Sequence[xr.DataArray]],
+    ds: xr.Dataset | Sequence[xr.DataArray],
     olon: CenterValue,
     olat: CenterValue,
     azimNum: int = 36,

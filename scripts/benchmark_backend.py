@@ -1,7 +1,6 @@
 import sys
 import time
 from pathlib import Path
-from typing import Union
 
 import numpy as np
 import xarray as xr
@@ -10,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from xvortices import load_cylind
 
-CenterValue = Union[float, xr.DataArray]
+CenterValue = float | xr.DataArray
 
 
 def old_xarray_load_cylind(
