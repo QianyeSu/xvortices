@@ -4,6 +4,7 @@
 
 pub mod coords;
 pub mod interp;
+pub mod rotate;
 pub mod vector;
 
 use std::fmt;

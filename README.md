@@ -12,6 +12,7 @@ Basically, this package would do the following jobs:
 - interpolate the data onto the cylindrical coordinates once the origin of the moving coordinate is given;
 - return the interpolated fields, including scalars and vectors;
 - re-project the vectors onto the azimuthal/radial directions;
+- compute vortex translation velocity and heading (`track_motion`), and rotate cylindrical fields to align with storm motion or environmental wind shear (`rotate_cylind`).
 
 With this tool, one can perform quasi-Lagrangian diagnoses of the structure, evolution, budget, intensity etc in a perspective different from the Eulerian one.
 
@@ -58,6 +59,26 @@ vrel = v - vorel # storm-relative v
 
 # storm-relative azimuthal/radial winds
 uaz, vra = project_to_cylind(urel, vrel, etas)
+```
+
+Or compute track motion directly from center coordinates and rotate cylindrical fields into motion-relative or shear-relative coordinates:
+```python
+from xvortices import rotate_cylind, storm_relative, track_motion
+
+uc, vc, heading = track_motion(olon, olat)
+uaz, vra = project_to_cylind(u, v, etas)
+uaz_rel, vra_rel = storm_relative(uc, vc, uaz, vra)
+
+# Note: (uaz, vra) basis vectors co-rotate with the cylindrical grid, so rotating
+# already-projected vectors only needs scalar azimuthal interpolation via rotate_cylind.
+# Align storm motion heading (compass deg) to azim=0 (North):
+uaz_motion, vra_motion = rotate_cylind([uaz_rel, vra_rel], heading, convention="compass")
+
+# Align 200-850 hPa vertical wind shear (u_shr, v_shr) to azim=0, mirroring SH centers
+# (negate SH uaz_shear if aligning cyclonic sign across hemispheres):
+uaz_shear, vra_shear, w_shear = rotate_cylind(
+    [uaz_rel, vra_rel, w], ref_u=u_shr, ref_v=v_shr, mirror_sh=True, olat=olat
+)
 ```
 
 ![TC example](https://raw.githubusercontent.com/QianyeSu/xvortices/main/pics/TC.png)

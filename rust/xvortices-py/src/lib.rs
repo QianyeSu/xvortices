@@ -11,6 +11,7 @@ use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
 use xvortices_core::interp::RegularStencil;
+use xvortices_core::rotate::{AzimMethod, AzimRotatePlan};
 use xvortices_core::{coords, vector, CoreError, FloatScalar, StridedPlanes};
 
 fn map_core_err(err: CoreError) -> PyErr {
@@ -432,9 +433,7 @@ fn storm_relative_indexed<'py>(
     let nouter = u_shape[0];
     let nradi = u_shape[1];
     let nazim = u_shape[2];
-    let plane_len = nradi
-        .checked_mul(nazim)
-        .ok_or_else(|| PyOverflowError::new_err("size overflow computing nradi * nazim"))?;
+    let plane_len = checked_plane_len(nradi, nazim, "nradi * nazim")?;
 
     let uc_s = borrow_contiguous(&uc)?;
     let vc_s = borrow_contiguous(&vc)?;
@@ -487,6 +486,69 @@ fn storm_relative_indexed<'py>(
         vec_to_pyarray(py, uaz_rel, dims)?,
         vec_to_pyarray(py, vra_rel, dims)?,
     ))
+}
+
+fn checked_plane_len(nrows: usize, ncols: usize, ctx: &str) -> PyResult<usize> {
+    nrows
+        .checked_mul(ncols)
+        .ok_or_else(|| PyOverflowError::new_err(format!("size overflow computing {ctx}")))
+}
+
+fn extract_uniform_3d_batch<'py>(
+    py: Python<'py>,
+    arrays: Vec<Py<PyAny>>,
+) -> PyResult<(Vec<FloatArrayDyn<'py>>, [usize; 3])> {
+    if arrays.is_empty() {
+        return Err(PyValueError::new_err("arrays must not be empty"));
+    }
+
+    let mut extracted = Vec::with_capacity(arrays.len());
+    for (idx, obj) in arrays.into_iter().enumerate() {
+        let bound = obj.into_bound(py);
+        let arr = FloatArrayDyn::extract(&bound, &format!("arrays[{idx}]"))?;
+        if arr.shape().len() != 3 {
+            return Err(PyValueError::new_err(format!("arrays[{idx}] must be 3D")));
+        }
+        extracted.push(arr);
+    }
+
+    let first_shape = extracted[0].shape();
+    let ref_shape = [first_shape[0], first_shape[1], first_shape[2]];
+    for (idx, arr) in extracted.iter().enumerate().skip(1) {
+        if arr.shape() != ref_shape {
+            return Err(PyValueError::new_err(format!(
+                "arrays[{idx}] shape {:?} does not match arrays[0] shape {:?}",
+                arr.shape(),
+                ref_shape
+            )));
+        }
+    }
+
+    Ok((extracted, ref_shape))
+}
+
+fn prepare_batch_planes<'a>(
+    extracted: &'a [FloatArrayDyn<'_>],
+    nouter: usize,
+    plane_len: usize,
+) -> PyResult<Vec<PreparedFloatPlanes<'a>>> {
+    let mut prepared = Vec::with_capacity(extracted.len());
+    for arr in extracted {
+        prepared.push(PreparedFloatPlanes::prepare(arr, nouter, plane_len)?);
+    }
+    Ok(prepared)
+}
+
+fn vecs_to_pyarrays<'py, D: Dimension + Clone>(
+    py: Python<'py>,
+    results: Vec<Vec<f64>>,
+    dims: D,
+) -> PyResult<Vec<Bound<'py, PyArray<f64, D>>>> {
+    let mut py_outputs = Vec::with_capacity(results.len());
+    for res in results {
+        py_outputs.push(vec_to_pyarray(py, res, dims.clone())?);
+    }
+    Ok(py_outputs)
 }
 
 fn validate_interp_targets<'py>(
@@ -548,9 +610,7 @@ fn interp_regular<'py>(
         ));
     }
 
-    let plane_len = nlat
-        .checked_mul(nlon)
-        .ok_or_else(|| PyOverflowError::new_err("size overflow computing nlat * nlon"))?;
+    let plane_len = checked_plane_len(nlat, nlon, "nlat * nlon")?;
     let cmap_s = borrow_contiguous(&center_map)?;
     let tlon_s = borrow_contiguous(&target_lon)?;
     let tlat_s = borrow_contiguous(&target_lat)?;
@@ -607,46 +667,15 @@ fn interp_regular_batch<'py>(
         return Ok(Vec::new());
     }
 
-    let bound_arrays: Vec<Bound<'py, PyAny>> =
-        arrays.into_iter().map(|obj| obj.into_bound(py)).collect();
-    let mut extracted = Vec::with_capacity(bound_arrays.len());
-    for (idx, obj) in bound_arrays.iter().enumerate() {
-        let arr = FloatArrayDyn::extract(obj, &format!("arrays[{idx}]"))?;
-        if arr.shape().len() != 3 {
-            return Err(PyValueError::new_err(format!(
-                "arrays[{idx}] must be 3D (nouter, nlat, nlon)"
-            )));
-        }
-        extracted.push(arr);
-    }
-
-    let ref_shape = extracted[0].shape().to_vec();
-    let nouter = ref_shape[0];
-    let nlat = ref_shape[1];
-    let nlon = ref_shape[2];
+    let (extracted, [nouter, nlat, nlon]) = extract_uniform_3d_batch(py, arrays)?;
     if cmap_s.len() != nouter {
         return Err(PyValueError::new_err(
             "interp_regular_batch center_map length does not match nouter",
         ));
     }
 
-    for (idx, arr) in extracted.iter().enumerate().skip(1) {
-        if arr.shape() != ref_shape.as_slice() {
-            return Err(PyValueError::new_err(format!(
-                "arrays[{idx}] shape {:?} does not match arrays[0] shape {:?}",
-                arr.shape(),
-                ref_shape
-            )));
-        }
-    }
-
-    let plane_len = nlat
-        .checked_mul(nlon)
-        .ok_or_else(|| PyOverflowError::new_err("size overflow computing nlat * nlon"))?;
-    let mut prepared = Vec::with_capacity(extracted.len());
-    for arr in &extracted {
-        prepared.push(PreparedFloatPlanes::prepare(arr, nouter, plane_len)?);
-    }
+    let plane_len = checked_plane_len(nlat, nlon, "nlat * nlon")?;
+    let prepared = prepare_batch_planes(&extracted, nouter, plane_len)?;
 
     let results = py
         .detach(|| -> Result<Vec<Vec<f64>>, CoreError> {
@@ -665,12 +694,183 @@ fn interp_regular_batch<'py>(
         })
         .map_err(map_core_err)?;
 
-    let dims = Ix2(nouter, ntarget);
-    let mut py_outputs = Vec::with_capacity(results.len());
-    for res in results {
-        py_outputs.push(vec_to_pyarray(py, res, dims)?);
+    vecs_to_pyarrays(py, results, Ix2(nouter, ntarget))
+}
+
+fn parse_azim_method(method: &str) -> PyResult<AzimMethod> {
+    match method {
+        "linear" => Ok(AzimMethod::Linear),
+        "nearest" => Ok(AzimMethod::Nearest),
+        _ => Err(PyValueError::new_err(format!(
+            "method must be 'linear' or 'nearest', got {method:?}"
+        ))),
     }
-    Ok(py_outputs)
+}
+
+fn validate_rotate_1d<'py>(
+    azim: &PyReadonlyArrayDyn<'py, f64>,
+    ref_cylind: &PyReadonlyArrayDyn<'py, f64>,
+    mirror: &PyReadonlyArrayDyn<'py, bool>,
+    center_map: &PyReadonlyArrayDyn<'py, i32>,
+    fn_name: &str,
+) -> PyResult<()> {
+    validate_1d_f64(azim, fn_name)?;
+    validate_1d_f64(ref_cylind, fn_name)?;
+    if mirror.ndim() != 1 || center_map.ndim() != 1 {
+        return Err(PyValueError::new_err(format!(
+            "{fn_name} expects 1D mirror and center_map"
+        )));
+    }
+    Ok(())
+}
+
+fn build_rotate_plan(
+    azim: &[f64],
+    ref_cylind: &[f64],
+    mirror: &[bool],
+    target_azim: f64,
+    method: AzimMethod,
+) -> PyResult<AzimRotatePlan> {
+    AzimRotatePlan::new(azim, ref_cylind, mirror, target_azim, method).map_err(map_core_err)
+}
+
+fn run_rotate_plan<T: FloatScalar>(
+    plan: &AzimRotatePlan,
+    planes: &PlanesSource<'_, T>,
+    nrows: usize,
+    center_map: &[i32],
+) -> Result<Vec<f64>, CoreError> {
+    let view = planes.as_planes()?;
+    plan.apply(&view, nrows, center_map)
+}
+
+/// Rotates a 3D `(nouter, nrows, nazim)` `f64`/`f32` array along the azimuthal axis.
+#[allow(clippy::too_many_arguments)]
+#[pyfunction]
+fn rotate_azim<'py>(
+    py: Python<'py>,
+    data: &Bound<'py, PyAny>,
+    azim: PyReadonlyArrayDyn<'py, f64>,
+    ref_cylind: PyReadonlyArrayDyn<'py, f64>,
+    mirror: PyReadonlyArrayDyn<'py, bool>,
+    target_azim: f64,
+    method: &str,
+    center_map: PyReadonlyArrayDyn<'py, i32>,
+) -> PyResult<Bound<'py, PyArray3<f64>>> {
+    validate_rotate_1d(&azim, &ref_cylind, &mirror, &center_map, "rotate_azim")?;
+    let parsed_method = parse_azim_method(method)?;
+
+    let data_arr = FloatArrayDyn::extract(data, "data")?;
+    let d_shape = data_arr.shape();
+    if d_shape.len() != 3 {
+        return Err(PyValueError::new_err(
+            "rotate_azim expects 3D data(nouter, nrows, nazim)",
+        ));
+    }
+
+    let nouter = d_shape[0];
+    let nrows = d_shape[1];
+    let nazim = d_shape[2];
+
+    let azim_s = borrow_contiguous(&azim)?;
+    let ref_s = borrow_contiguous(&ref_cylind)?;
+    let mirror_s = borrow_contiguous(&mirror)?;
+    let cmap_s = borrow_contiguous(&center_map)?;
+
+    if nazim != azim_s.len() {
+        return Err(PyValueError::new_err(format!(
+            "rotate_azim data last axis ({nazim}) does not match azim length ({})",
+            azim_s.len()
+        )));
+    }
+    if cmap_s.len() != nouter {
+        return Err(PyValueError::new_err(format!(
+            "rotate_azim center_map length ({}) does not match nouter ({nouter})",
+            cmap_s.len()
+        )));
+    }
+
+    let plane_len = checked_plane_len(nrows, nazim, "nrows * nazim")?;
+    let data_prep = PreparedFloatPlanes::prepare(&data_arr, nouter, plane_len)?;
+
+    let out = py.detach(|| -> PyResult<Vec<f64>> {
+        let plan = build_rotate_plan(&azim_s, &ref_s, &mirror_s, target_azim, parsed_method)?;
+        match &data_prep {
+            PreparedFloatPlanes::F64(p) => run_rotate_plan(&plan, p, nrows, &cmap_s),
+            PreparedFloatPlanes::F32(p) => run_rotate_plan(&plan, p, nrows, &cmap_s),
+        }
+        .map_err(map_core_err)
+    })?;
+
+    vec_to_pyarray(py, out, Ix3(nouter, nrows, nazim))
+}
+
+/// Rotates a batch of 3D `(nouter, nrows, nazim)` `f64`/`f32` arrays along the azimuthal axis
+/// using a single shared `AzimRotatePlan`.
+#[allow(clippy::too_many_arguments)]
+#[pyfunction]
+fn rotate_azim_batch<'py>(
+    py: Python<'py>,
+    arrays: Vec<Py<PyAny>>,
+    azim: PyReadonlyArrayDyn<'py, f64>,
+    ref_cylind: PyReadonlyArrayDyn<'py, f64>,
+    mirror: PyReadonlyArrayDyn<'py, bool>,
+    target_azim: f64,
+    method: &str,
+    center_map: PyReadonlyArrayDyn<'py, i32>,
+) -> PyResult<Vec<Bound<'py, PyArray3<f64>>>> {
+    validate_rotate_1d(
+        &azim,
+        &ref_cylind,
+        &mirror,
+        &center_map,
+        "rotate_azim_batch",
+    )?;
+    let parsed_method = parse_azim_method(method)?;
+
+    let azim_s = borrow_contiguous(&azim)?;
+    let ref_s = borrow_contiguous(&ref_cylind)?;
+    let mirror_s = borrow_contiguous(&mirror)?;
+    let cmap_s = borrow_contiguous(&center_map)?;
+
+    if arrays.is_empty() {
+        py.detach(|| build_rotate_plan(&azim_s, &ref_s, &mirror_s, target_azim, parsed_method))?;
+        return Ok(Vec::new());
+    }
+
+    let (extracted, [nouter, nrows, nazim]) = extract_uniform_3d_batch(py, arrays)?;
+
+    if nazim != azim_s.len() {
+        return Err(PyValueError::new_err(format!(
+            "rotate_azim_batch data last axis ({nazim}) does not match azim length ({})",
+            azim_s.len()
+        )));
+    }
+    if cmap_s.len() != nouter {
+        return Err(PyValueError::new_err(format!(
+            "rotate_azim_batch center_map length ({}) does not match nouter ({nouter})",
+            cmap_s.len()
+        )));
+    }
+
+    let plane_len = checked_plane_len(nrows, nazim, "nrows * nazim")?;
+    let prepared = prepare_batch_planes(&extracted, nouter, plane_len)?;
+
+    let results = py.detach(|| -> PyResult<Vec<Vec<f64>>> {
+        let plan = build_rotate_plan(&azim_s, &ref_s, &mirror_s, target_azim, parsed_method)?;
+        let mut outputs = Vec::with_capacity(prepared.len());
+        for item in &prepared {
+            let res = match item {
+                PreparedFloatPlanes::F64(p) => run_rotate_plan(&plan, p, nrows, &cmap_s),
+                PreparedFloatPlanes::F32(p) => run_rotate_plan(&plan, p, nrows, &cmap_s),
+            }
+            .map_err(map_core_err)?;
+            outputs.push(res);
+        }
+        Ok(outputs)
+    })?;
+
+    vecs_to_pyarrays(py, results, Ix3(nouter, nrows, nazim))
 }
 
 #[pymodule(name = "_core")]
@@ -682,5 +882,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(storm_relative_indexed, m)?)?;
     m.add_function(wrap_pyfunction!(interp_regular, m)?)?;
     m.add_function(wrap_pyfunction!(interp_regular_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(rotate_azim, m)?)?;
+    m.add_function(wrap_pyfunction!(rotate_azim_batch, m)?)?;
     Ok(())
 }

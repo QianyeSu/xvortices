@@ -3,7 +3,13 @@ from __future__ import annotations
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
-from .core import load_cylind, project_to_cylind, storm_relative
+from .core import (
+    load_cylind,
+    project_to_cylind,
+    rotate_cylind,
+    storm_relative,
+    track_motion,
+)
 
 try:
     __version__ = version("xvortices")
@@ -13,7 +19,14 @@ except PackageNotFoundError:
 __author__ = "Qianye Su"
 __email__ = "suqianye2000@gmail.com"
 
-__all__ = ["load_cylind", "plot3D", "project_to_cylind", "storm_relative"]
+__all__ = [
+    "load_cylind",
+    "plot3D",
+    "project_to_cylind",
+    "rotate_cylind",
+    "storm_relative",
+    "track_motion",
+]
 
 
 def plot3D(*args: Any, **kwargs: Any) -> Any:
