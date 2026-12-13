@@ -14,7 +14,7 @@ from .core import (
 try:
     __version__ = version("xvortices")
 except PackageNotFoundError:
-    __version__ = "0.2.2"
+    __version__ = "0.3.0"
 
 __author__ = "Qianye Su"
 __email__ = "suqianye2000@gmail.com"
