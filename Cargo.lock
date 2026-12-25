@@ -272,14 +272,14 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "xvortices-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "rayon",
 ]
 
 [[package]]
 name = "xvortices-py"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "numpy",
  "pyo3",
