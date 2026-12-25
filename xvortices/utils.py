@@ -98,7 +98,7 @@ def plot3D(
 
     xrange = [lonmin - lonR, lonmax + lonR]
     yrange = [latmin - latR, latmax + latR]
-    zrange = [z.min(), z.max()]
+    zrange = [float(z.min()), float(z.max())]
 
     if reverseZ:
         zrange = zrange[::-1]
@@ -107,10 +107,10 @@ def plot3D(
         title = "3D structure" + ("" if var.name is None else " of " + str(var.name))
 
     # combine the color components
-    vmin = var.min().values if vmin is None else vmin
-    vmax = var.max().values if vmax is None else vmax
+    vmin_val: float = float(var.min().values) if vmin is None else float(vmin)
+    vmax_val: float = float(var.max().values) if vmax is None else float(vmax)
 
-    norm = colors.Normalize(vmin=vmin, vmax=vmax, clip=False)
+    norm = colors.Normalize(vmin=vmin_val, vmax=vmax_val, clip=False)
     mapper = cm.ScalarMappable(norm=norm, cmap=cmap)
     fcolor = mapper.to_rgba(var.values.ravel()).reshape(var.shape + (4,))
     fcolor = fcolor[:-1, :-1, :-1, :]
@@ -118,7 +118,7 @@ def plot3D(
 
     ################# plot 3D cylind #################
     fig = plt.figure(figsize=figsize)
-    ax3d = fig.add_axes([0, 0, 1, 1], projection="3d", xlim=xrange, ylim=yrange, zlim=zrange)
+    ax3d: Any = fig.add_axes((0.0, 0.0, 1.0, 1.0), projection="3d", xlim=xrange, ylim=yrange, zlim=zrange)
     ax3d.set_box_aspect((2.0 * lonR / latR * 0.86, 2, 1))
 
     cond = np.ones_like(x[:-1, :-1, :-1])
@@ -140,8 +140,8 @@ def plot3D(
     ax3d.set_zlabel(var[dims[0]].name, fontsize=fontsize - 2)
 
     ############## get the extent as a shapely geometry and clip ##############
-    ax2d = plt.figure().add_axes(
-        [0, 0, 1, 1],
+    ax2d: Any = plt.figure().add_axes(
+        (0.0, 0.0, 1.0, 1.0),
         projection=ccrs.PlateCarree(),
         xlim=xrange,
         ylim=yrange,
@@ -230,6 +230,7 @@ def add_feature3d(
 
     fcolor = kwargs.get("facecolor", "none")
 
+    lc: LineCollection | PolyCollection
     if isinstance(fcolor, str) and fcolor == "none":
         lc = LineCollection(polys, **kwargs)
     else:
