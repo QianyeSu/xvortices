@@ -14,3 +14,6 @@ crate-type = ["cdylib"]
 xvortices-core = { path = "../xvortices-core" }
 pyo3.workspace = true
 numpy.workspace = true
+
+[lints]
+workspace = true

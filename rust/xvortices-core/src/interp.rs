@@ -154,10 +154,9 @@ impl RegularStencil {
             let ix_u = ix as usize;
             let iy_u = iy as usize;
             let base = iy_u * nlon + ix_u;
-            assert!(
-                base + nlon + 1 < plane_len,
-                "stencil corner offset out of grid bounds"
-            );
+            if base + nlon + 1 >= plane_len {
+                return StencilPoint::invalid();
+            }
 
             let omx = 1.0 - wx;
             let omy = 1.0 - wy;

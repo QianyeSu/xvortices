@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Hashable, Sequence
 from typing import Any, Literal, overload
 
 import numpy as np
@@ -14,7 +14,7 @@ FieldInput = xr.DataArray | xr.Dataset | Sequence[xr.DataArray]
 FieldOutput = xr.DataArray | list[xr.DataArray]
 
 
-def _as_center_dataarray(value: CenterValue, name: str) -> xr.DataArray:
+def _as_center_dataarray(value: CenterValue, name: Hashable) -> xr.DataArray:
     if isinstance(value, xr.DataArray):
         return value.astype(np.float64)
 
@@ -41,9 +41,9 @@ def _regular_spacing(coord: xr.DataArray) -> tuple[float, float] | None:
 
 
 def _compute_center_map(
-    other_dims: tuple[str, ...],
+    other_dims: tuple[Hashable, ...],
     other_shape: tuple[int, ...],
-    center_dims: tuple[str, ...],
+    center_dims: tuple[Hashable, ...],
     center_shape: tuple[int, ...],
 ) -> np.ndarray:
     nouter = int(np.prod(other_shape, dtype=np.int64)) if other_shape else 1
@@ -75,7 +75,7 @@ def _plane_float_dtype(arr: np.ndarray) -> np.dtype[Any]:
 def _resolve_batch_planes(
     prepared: Sequence[tuple[np.ndarray, tuple[int, ...]]],
     fallback_das: Sequence[xr.DataArray],
-    target_dims: tuple[str, ...],
+    target_dims: tuple[Hashable, ...],
     nouter: int,
     nrows: int,
     ncols: int,
@@ -177,7 +177,7 @@ def _prepare_spatial_array(
     da: xr.DataArray,
     lonname: str,
     latname: str,
-    other_dims: tuple[str, ...],
+    other_dims: tuple[Hashable, ...],
 ) -> tuple[np.ndarray, tuple[int, ...]]:
     target_dims = (*other_dims, latname, lonname)
     if da.dims != target_dims:
@@ -200,7 +200,7 @@ def _regular_interp_spec(
     lats: xr.DataArray,
     lonname: str,
     latname: str,
-) -> tuple[tuple[float, float], tuple[float, float], tuple[str, ...]] | None:
+) -> tuple[tuple[float, float], tuple[float, float], tuple[Hashable, ...]] | None:
     if lonname not in da.coords or latname not in da.coords:
         return None
     if da.coords[lonname].dims != (lonname,) or da.coords[latname].dims != (latname,):
@@ -228,14 +228,14 @@ def _wrap_cylind_result(
     out: np.ndarray,
     da: xr.DataArray,
     lons: xr.DataArray,
-    other_dims: tuple[str, ...],
+    other_dims: tuple[Hashable, ...],
     other_shape: tuple[int, ...],
     mem_perm: tuple[int, ...] | None = None,
 ) -> xr.DataArray:
     out_dims = other_dims + ("radi", "azim")
     nradi = lons.sizes["radi"]
     nazim = lons.sizes["azim"]
-    out_coords = {
+    out_coords: dict[Hashable, Any] = {
         dim: da.coords[dim]
         for dim in other_dims
         if dim in da.coords
@@ -269,7 +269,7 @@ def _interp_dataarrays(
             tuple[float, float],
             int,
             int,
-            tuple[str, ...],
+            tuple[Hashable, ...],
             tuple[int, ...],
         ],
         list[tuple[int, xr.DataArray]],
@@ -395,6 +395,9 @@ def _compute_cylind_coords(
 
     nradi = radi_arr.size
     nazim = azim_arr.size
+    out_shape: tuple[int, ...]
+    out_dims: tuple[Hashable, ...]
+    out_coords: dict[Hashable, Any]
     if not center_shape:
         out_shape = (nradi, nazim)
         out_dims = ("radi", "azim")
@@ -493,14 +496,15 @@ def load_cylind(
 
     lons, lats, etas_r = _compute_cylind_coords(olon, olat, azim_values, radi_values)
 
-    if isinstance(ds, (list, tuple)):
-        vs_interp = _interp_dataarrays(ds, lons, lats, lonname, latname)
+    vs_interp: FieldOutput
+    if isinstance(ds, xr.DataArray):
+        vs_interp = _interp_dataarray(ds, lons, lats, lonname, latname)
     elif isinstance(ds, xr.Dataset):
         vs_interp = _interp_dataarrays(
             [ds[v] for v in ds.data_vars], lons, lats, lonname, latname
         )
     else:
-        vs_interp = _interp_dataarray(ds, lons, lats, lonname, latname)
+        vs_interp = _interp_dataarrays(ds, lons, lats, lonname, latname)
 
     return vs_interp, lons, lats, etas_r
 
@@ -699,15 +703,15 @@ def storm_relative(
 
     azim = xr.DataArray(uaz["azim"].values, dims=("azim",), coords={"azim": uaz["azim"].values})
     uaz_b, vra_b, uc_b, vc_b, azim_b = xr.broadcast(uaz, vra, uc, vc, azim)
-    uaz_rel, vra_rel = _core.storm_relative(
+    uaz_rel_arr, vra_rel_arr = _core.storm_relative(
         np.ascontiguousarray(uc_b.values, dtype=np.float64),
         np.ascontiguousarray(vc_b.values, dtype=np.float64),
         np.ascontiguousarray(azim_b.values, dtype=np.float64),
         np.ascontiguousarray(uaz_b.values, dtype=np.float64),
         np.ascontiguousarray(vra_b.values, dtype=np.float64),
     )
-    uaz_rel_da = xr.DataArray(uaz_rel, dims=uaz_b.dims, coords=uaz_b.coords, attrs=uaz.attrs)
-    vra_rel_da = xr.DataArray(vra_rel, dims=uaz_b.dims, coords=uaz_b.coords, attrs=vra.attrs)
+    uaz_rel_da = xr.DataArray(uaz_rel_arr, dims=uaz_b.dims, coords=uaz_b.coords, attrs=uaz.attrs)
+    vra_rel_da = xr.DataArray(vra_rel_arr, dims=uaz_b.dims, coords=uaz_b.coords, attrs=vra.attrs)
 
     return uaz_rel_da, vra_rel_da
 
@@ -876,9 +880,9 @@ def _rotate_dataarrays(
         tuple[
             bytes,
             bool,
-            tuple[str, ...],
+            tuple[Hashable, ...],
             tuple[int, ...],
-            tuple[str, ...],
+            tuple[Hashable, ...],
             tuple[int, ...],
         ],
         list[
@@ -887,9 +891,9 @@ def _rotate_dataarrays(
                 xr.DataArray,
                 xr.DataArray,
                 xr.DataArray,
-                tuple[str, ...],
-                tuple[str, ...],
-                tuple[str, ...],
+                tuple[Hashable, ...],
+                tuple[Hashable, ...],
+                tuple[Hashable, ...],
                 np.ndarray,
             ]
         ],
@@ -1230,8 +1234,9 @@ def _resolve_track_time(
     olon: CenterValue,
     olat: CenterValue,
     time: xr.DataArray | np.ndarray | Sequence[Any] | None,
-) -> tuple[xr.DataArray, xr.DataArray, np.ndarray, str, dict[Any, Any]]:
+) -> tuple[xr.DataArray, xr.DataArray, np.ndarray, Hashable, dict[Hashable, Any]]:
     time_coord_da: xr.DataArray | None = None
+    time_dim: Hashable
     if time is None:
         da_candidates = [x for x in (olon, olat) if isinstance(x, xr.DataArray)]
         if not da_candidates:

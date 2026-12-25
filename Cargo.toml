@@ -9,6 +9,12 @@ license = "MIT"
 authors = ["Qianye Su"]
 repository = "https://github.com/QianyeSu/xvortices"
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
 [workspace.dependencies]
 pyo3 = { version = "0.30", features = ["extension-module"] }
 numpy = "0.30"
@@ -28,9 +34,18 @@ opt-level = 2
 [profile.release]
 opt-level = 3
 lto = "thin"
-codegen-units = 16
-incremental = true
+codegen-units = 4
+incremental = false
 strip = "symbols"
+
+[profile.release.package.xvortices-py]
+opt-level = "z"
+
+[profile.release.package.pyo3]
+opt-level = "z"
+
+[profile.release.package.numpy]
+opt-level = "z"
 
 [profile.dist]
 inherits = "release"
@@ -38,3 +53,12 @@ lto = "fat"
 codegen-units = 1
 incremental = false
 strip = "symbols"
+
+[profile.dist.package.xvortices-py]
+opt-level = "z"
+
+[profile.dist.package.pyo3]
+opt-level = "z"
+
+[profile.dist.package.numpy]
+opt-level = "z"
